@@ -1,0 +1,89 @@
+name: Build libjpeg-turbo for RISC-V 64
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    env:
+      TZ: Asia/Shanghai
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install toolchain and dependencies
+        run: |
+          apt-get update
+          apt-get install -y gcc-riscv64-linux-gnu g++-riscv64-linux-gnu make git file curl tzdata cmake
+
+          ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+          echo "=== Toolchain version ==="
+          riscv64-linux-gnu-gcc --version
+
+      - name: Clone repository
+        run: |
+          git clone --depth 1 http://gitea:3000/${{ github.repository }}.git .
+          ls -la
+
+      - name: Build libjpeg-turbo for RISC-V 64
+        run: |
+          mkdir build && cd build
+
+          echo "=== Configuring for RISC-V 64 ==="
+          cmake .. \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+            -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc \
+            -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DENABLE_SHARED=OFF \
+            -DENABLE_STATIC=ON \
+            -DWITH_SIMD=OFF
+
+          echo "=== Building ==="
+          make -j$(nproc)
+
+          echo "=== Installing ==="
+          make DESTDIR=$(pwd)/install install
+
+          echo "=== Build complete ==="
+          ls -la install/usr/lib/ || true
+          ls -la install/usr/include/ || true
+
+      - name: Package artifacts
+        run: |
+          cd build/install
+          tar -czvf ../../libjpeg-turbo-riscv64.tar.gz .
+          cd ../..
+          ls -lh libjpeg-turbo-riscv64.tar.gz
+
+      - name: Upload to Artifact Repository
+        env:
+          PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
+          PLATFORM_TOKEN: ${{ secrets.PLATFORM_TOKEN }}
+        run: |
+          if [ -z "$PLATFORM_URL" ] || [ -z "$PLATFORM_TOKEN" ]; then
+            echo "Warning: PLATFORM_URL or PLATFORM_TOKEN not set, skipping upload"
+            exit 0
+          fi
+
+          VERSION="3.0.1.$(date +%Y%m%d%H%M%S)"
+
+          curl -X POST "${PLATFORM_URL}/api/v1/artifacts/" \
+            -H "Authorization: Bearer ${PLATFORM_TOKEN}" \
+            -F "name=libjpeg-turbo-riscv64" \
+            -F "description=libjpeg-turbo JPEG codec library (RISC-V 64)" \
+            -F "version=${VERSION}" \
+            -F "git_commit=${{ github.sha }}" \
+            -F "git_branch=${{ github.ref_name }}" \
+            -F "git_repo=${{ github.repository }}" \
+            -F "build_config=cmake -DENABLE_STATIC=ON -DWITH_SIMD=OFF" \
+            -F "compiler_version=gcc-riscv64-linux-gnu" \
+            -F "workflow_name=${{ github.workflow }}" \
+            -F "workflow_run_id=${{ github.run_number }}" \
+            -F "file=@libjpeg-turbo-riscv64.tar.gz"
+
+          echo "Upload complete!"
